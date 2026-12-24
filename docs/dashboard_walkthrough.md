@@ -3,7 +3,7 @@
 **Entry point:** `streamlit run streamlit_app.py`  
 **URL:** http://localhost:8501
 
-The dashboard surfaces week-6 attrition risk scores for 32,593 student-module pairs across 7 OULAD courses. Navigate using the sidebar radio buttons.
+The dashboard surfaces week-6 attrition risk scores for the 27,024 student-module pairs still enrolled at day 42, across 7 OULAD courses. Navigate using the sidebar radio buttons.
 
 ---
 
@@ -12,15 +12,15 @@ The dashboard surfaces week-6 attrition risk scores for 32,593 student-module pa
 **Purpose:** High-level situational awareness for programme directors and institutional researchers.
 
 **Metric strip (top row):**
-- Total Enrollments — 32,593 student-module pairs
+- Total Enrollments — 27,024 student-module pairs still enrolled at day 42
 - Avg Risk Score — mean across all students
-- At-Risk (≥65) — count and percentage above the default alert threshold
-- High Risk (≥80) — count and percentage requiring immediate outreach
-- Actual Withdrawal — ground-truth rate (31.2%) for reference
+- At-Risk (≥20) — count and percentage above the default alert threshold (riskiest 30%)
+- High Risk (≥34) — count and percentage requiring immediate outreach
+- Actual Withdrawal — ground-truth rate after day 42 (17.0%) for reference
 
-**Risk Score Distribution histogram** shows the bimodal shape: most students cluster near 0–30 (retained) with a secondary peak near 70–90 (at-risk). Dashed lines mark the 65 and 80 thresholds.
+**Risk Score Distribution histogram** shows most students below 20, with a long tail to the right. A score of 30 means an estimated 30% chance of withdrawing. Dashed lines mark the at-risk and high-risk thresholds from `models/model_metadata.json`.
 
-**At-Risk Rate by Module bar chart** ranks modules by percentage of students above the 65 threshold. Useful for identifying which courses need structural intervention vs. individual outreach.
+**At-Risk Rate by Module bar chart** ranks modules by percentage of students above the at-risk threshold. Useful for identifying which courses need structural intervention vs. individual outreach.
 
 **Withdrawal Rate by Demographic** (bottom row): Three side-by-side bars for IMD deprivation band, age band, and gender. IMD is the primary equity axis — lower deciles (more deprived) show higher withdrawal rates.
 
@@ -31,16 +31,16 @@ The dashboard surfaces week-6 attrition risk scores for 32,593 student-module pa
 **Purpose:** Prioritised student list for advisor caseload management.
 
 **Controls:**
-- **Risk Threshold slider** (50–90, default 65) — adjusts which students appear in the table in real time
+- **Risk Threshold slider** (5–60, default 20.3) — adjusts which students appear in the table in real time
 - **Module dropdown** — filter to a single course module
 - **Presentation dropdown** — filter to a specific year/semester cohort
 
-**Table columns:** Student ID, Module, Presentation, Risk Score (color-coded), Predicted label, Actual outcome, Top Risk Factor, 2nd Factor, Gender, Age Band, IMD Band.
+**Table columns:** Student ID, Module, Presentation, Risk Score (color-coded), Flagged (at risk), Actual outcome, Top Risk Factor, 2nd Factor, Gender, Age Band, IMD Band.
 
 **Color coding:**
-- Red background — Risk Score ≥ 80 (high risk, immediate outreach)
-- Amber background — Risk Score 65–79 (at-risk, monitor)
-- Green background — Risk Score < 65 (low risk)
+- Red background — Risk Score ≥ 34 (high risk, immediate outreach)
+- Amber background — Risk Score 20–34 (at-risk, monitor)
+- Green background — Risk Score < 20 (low risk)
 
 **Navigate to Student Detail:** Select a Student ID from the dropdown at the bottom of the page and click "Go to Student Detail →". This sets the student in session state and jumps directly to the detail view.
 
@@ -50,7 +50,7 @@ The dashboard surfaces week-6 attrition risk scores for 32,593 student-module pa
 
 **Purpose:** Per-student drill-down for advisors preparing for a specific conversation.
 
-**Student selector** at the top shows all students with risk ≥ 65. If a student was selected from the At-Risk page, the selector auto-focuses on that student. Students enrolled in multiple modules get an additional enrollment picker.
+**Student selector** at the top shows all students above the at-risk threshold. If a student was selected from the At-Risk page, the selector auto-focuses on that student. Students enrolled in multiple modules get an additional enrollment picker.
 
 **Risk gauge** — Plotly indicator showing the numeric score against a green/amber/red background arc.
 
@@ -61,8 +61,8 @@ The dashboard surfaces week-6 attrition risk scores for 32,593 student-module pa
 **Behavioral Trend: Week 4 → Week 6** — Two line charts (VLE rolling clicks, submission rate) comparing this student's trajectory against the cohort average. A student dropping steeply while the cohort stays flat is the primary signal.
 
 **Intervention Panel (mock):**
-- High risk (≥80): pre-populated checkboxes for low-engagement alert, advisor appointment, financial aid review flag
-- Moderate risk (65–79): engagement check-in and peer support checkboxes
+- High risk (≥34): pre-populated checkboxes for low-engagement alert, advisor appointment, financial aid review flag
+- Moderate risk (20–34): engagement check-in and peer support checkboxes
 - Low risk: confirmation that no action is required
 - Advisor notes text area — for real deployment, wire to a CRM API; currently mock/not persisted
 
@@ -72,13 +72,13 @@ The dashboard surfaces week-6 attrition risk scores for 32,593 student-module pa
 
 **Purpose:** Transparency and audit page for administrators and portfolio reviewers.
 
-**Test Set Metrics strip** — F1, ROC-AUC, Precision, Recall, FPR from the held-out test set (15%, ~4,886 rows). Expandable panel shows best XGBoost hyperparameters.
+**Test Set Metrics strip** — F1, ROC-AUC, Precision, Recall, FPR from the held-out test set (15%, 4,050 rows). Expandable panel shows best XGBoost hyperparameters.
 
-**Confusion Matrix** — Heatmap over the full dataset (32,593 rows). Rows = actual, columns = predicted.
+**Confusion Matrix** — Heatmap over out-of-fold predictions (27,024 rows; each student scored by a model that never saw them). Rows = actual, columns = predicted.
 
-**ROC Curve** — Full dataset curve with AUC annotation. Dashed diagonal = random baseline.
+**ROC Curve** — Out-of-fold curve with AUC annotation. Dashed diagonal = random baseline.
 
-**Global Feature Importance** — Bar chart counting how often each feature appeared in a student's top-3 SHAP contributors across all 32,593 predictions. This is a proxy for global importance when the full SHAP matrix is not cached in the dashboard.
+**Global Feature Importance** — Bar chart counting how often each feature appeared in a student's top-3 SHAP contributors across all predictions. This is a proxy for global importance when the full SHAP matrix is not cached in the dashboard.
 
 **Fairness Audit (three tabs):**
 Each tab (IMD Deprivation Band, Age Band, Gender) shows:

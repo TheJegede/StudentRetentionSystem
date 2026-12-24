@@ -9,10 +9,12 @@ import numpy as np
 import pandas as pd
 import joblib
 import shap
+from sklearn.base import clone
 from sklearn.metrics import (
-    f1_score, roc_auc_score, precision_score, recall_score,
-    confusion_matrix, classification_report,
+    average_precision_score, confusion_matrix, f1_score, precision_score, recall_score,
+    roc_auc_score,
 )
+from sklearn.model_selection import StratifiedGroupKFold
 
 KEY_COLS = ['code_module', 'code_presentation', 'id_student']
 
@@ -20,6 +22,7 @@ KEY_COLS = ['code_module', 'code_presentation', 'id_student']
 def make_student_splits(
     X: pd.DataFrame,
     y: pd.Series,
+    all_ids: np.ndarray,
     val_ratio: float = 0.15,
     test_ratio: float = 0.15,
     seed: int = 42,
@@ -28,12 +31,13 @@ def make_student_splits(
 
     Returns (X_train, X_val, X_test, y_train, y_val, y_test).
     X must have id_student as column or index level.
+    all_ids: every id_student in studentInfo.csv, in file order. Shuffling the full list keeps
+    the held-out students the same whichever rows the cohort filter removes.
     """
     X = X.reset_index() if isinstance(X.index, pd.MultiIndex) else X.copy()
 
-    unique_ids = X['id_student'].unique()
     rng = np.random.default_rng(seed)
-    shuffled = rng.permutation(unique_ids)
+    shuffled = rng.permutation(all_ids)
 
     n = len(shuffled)
     n_val = int(n * val_ratio)
@@ -68,44 +72,32 @@ def make_student_splits(
     return X_train, X_val, X_test, y_train, y_val, y_test
 
 
-def evaluate(model, X: pd.DataFrame, y: pd.Series, threshold: float = 0.5) -> dict:
-    """Return evaluation metrics dict. Uses predict_proba if available."""
+def outreach_threshold(proba: np.ndarray, share: float) -> float:
+    """Risk cut-off that flags the riskiest `share` of students (advisor outreach capacity)."""
+    return round(float(np.quantile(proba, 1 - share)), 3)
+
+
+def evaluate(model, X: pd.DataFrame, y: pd.Series, threshold: float) -> dict:
+    """Return evaluation metrics dict at the given risk threshold."""
     proba = model.predict_proba(X)[:, 1]
     pred = (proba >= threshold).astype(int)
 
     tn, fp, fn, tp = confusion_matrix(y, pred).ravel()
     return {
-        'f1_minority':  round(f1_score(y, pred, pos_label=1), 4),
-        'roc_auc':      round(roc_auc_score(y, proba), 4),
-        'precision':    round(precision_score(y, pred, pos_label=1, zero_division=0), 4),
-        'recall':       round(recall_score(y, pred, pos_label=1, zero_division=0), 4),
-        'fpr':          round(fp / (fp + tn) if (fp + tn) > 0 else 0, 4),
+        'f1_minority':  round(float(f1_score(y, pred)), 4),
+        'roc_auc':      round(float(roc_auc_score(y, proba)), 4),
+        'avg_precision': round(float(average_precision_score(y, proba)), 4),
+        'precision':    round(float(precision_score(y, pred, zero_division=0)), 4),
+        'recall':       round(float(recall_score(y, pred, zero_division=0)), 4),
+        'fpr':          round(float(fp / (fp + tn)) if (fp + tn) > 0 else 0, 4),
+        'flagged_share': round(float(pred.mean()), 4),
         'tp': int(tp), 'fp': int(fp), 'tn': int(tn), 'fn': int(fn),
     }
 
 
-def get_tree_explainer(model) -> shap.TreeExplainer:
-    """Return TreeExplainer, unwrapping CalibratedClassifierCV and imblearn Pipeline."""
-    base = model
-    # Unwrap CalibratedClassifierCV
-    if hasattr(base, 'calibrated_classifiers_'):
-        base = base.calibrated_classifiers_[0].estimator
-    elif hasattr(base, 'estimator'):
-        base = base.estimator
-    # Unwrap imblearn/sklearn Pipeline to get the final estimator step
-    if hasattr(base, 'steps'):
-        base = base.steps[-1][1]
-    return shap.TreeExplainer(base)
-
-
 def compute_shap(model, X: pd.DataFrame) -> np.ndarray:
-    """Compute SHAP values for positive class. Returns array shape (n_rows, n_features)."""
-    explainer = get_tree_explainer(model)
-    sv = explainer.shap_values(X)
-    # XGBoost TreeExplainer returns array directly (not list) for binary classification
-    if isinstance(sv, list):
-        sv = sv[1]
-    return sv
+    """SHAP values (log-odds of withdrawal) for an XGBoost model, shape (n_rows, n_features)."""
+    return shap.TreeExplainer(model).shap_values(X)
 
 
 def top_shap_features(shap_values: np.ndarray, feature_names: list, n: int = 3) -> pd.DataFrame:
@@ -129,28 +121,35 @@ def build_predictions_csv(
     X_full: pd.DataFrame,
     y_full: pd.Series,
     info: pd.DataFrame,
+    threshold: float,
     save_path: str | Path = 'data/output/predictions.csv',
 ) -> pd.DataFrame:
-    """Generate predictions.csv: risk_score, predicted_label, true_label, top-3 SHAP per student."""
+    """Write risk score, labels, top-3 SHAP and demographics for every student-module pair.
+
+    Scores are out-of-fold: each student is scored and explained by a copy of `model` that never
+    saw them, so dashboard metrics are not inflated by training rows.
+    """
     save_path = Path(save_path)
     save_path.parent.mkdir(parents=True, exist_ok=True)
 
     feat_cols = [c for c in X_full.columns if c not in KEY_COLS]
-    X = X_full[feat_cols] if isinstance(X_full, pd.DataFrame) else X_full
+    X, y = X_full[feat_cols], y_full.to_numpy()
+    proba, shap_vals = np.zeros(len(X)), np.zeros(X.shape)
+    folds = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=42)
+    for fit_idx, score_idx in folds.split(X, y, groups=X_full['id_student']):
+        fold_model = clone(model).fit(X.iloc[fit_idx], y[fit_idx])
+        proba[score_idx] = fold_model.predict_proba(X.iloc[score_idx])[:, 1]
+        shap_vals[score_idx] = compute_shap(fold_model, X.iloc[score_idx])
 
-    proba = model.predict_proba(X)[:, 1]
-    pred_label = (proba >= 0.5).astype(int)
-    risk_score = (proba * 100).round(1)
-
-    print('Computing SHAP values (this may take ~30s)...')
-    shap_vals = compute_shap(model, X)
-    shap_df = top_shap_features(shap_vals, feat_cols)
-
-    out = info[KEY_COLS].reset_index(drop=True).copy()
-    out['risk_score'] = risk_score
-    out['predicted_label'] = pred_label
-    out['true_label'] = y_full.reset_index(drop=True).values
-    out = pd.concat([out, shap_df], axis=1)
+    out = X_full[KEY_COLS].reset_index(drop=True)
+    out['risk_score'] = (proba * 100).round(1)
+    out['predicted_label'] = (out['risk_score'] >= round(threshold * 100, 1)).astype(int)
+    out['true_label'] = y
+    out = pd.concat([out, top_shap_features(shap_vals, feat_cols)], axis=1)
+    out = out.merge(
+        info[KEY_COLS + ['gender', 'age_band', 'imd_band', 'final_result']],
+        on=KEY_COLS, how='left', validate='one_to_one',
+    )
 
     out.to_csv(save_path, index=False)
     print(f'Saved {len(out):,} predictions to {save_path}')

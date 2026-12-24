@@ -1,6 +1,6 @@
 # Student Attrition & Retention AI System
 
-**Detects student disengagement 6–8 weeks before formal academic warnings using behavioral signals — enabling proactive advisor intervention.**
+**At week 6, ranks still-enrolled students by their chance of withdrawing later, so advisors know who to contact first.**
 
 > Portfolio POC · Python · scikit-learn · XGBoost · SHAP · Streamlit
 
@@ -17,7 +17,7 @@ High dropout rates cause catastrophic tuition revenue loss. Traditional warning 
 ```
 OULAD CSVs (32K student records)
     → Feature Engineering (delta features, rolling windows, week-6 snapshot)
-    → ML Model (XGBoost + SHAP explainability + bias audit)
+    → XGBoost (+ SHAP explainability + bias audit), students still enrolled at day 42 only
     → predictions.csv (risk score 0–100, top-3 SHAP features per student)
     → Streamlit Dashboard (4 pages: overview, at-risk list, student detail, model performance)
 ```
@@ -27,11 +27,10 @@ OULAD CSVs (32K student records)
 | Dataset | License | Size | Role |
 |---------|---------|------|------|
 | [OULAD](https://analyse.kmi.open.ac.uk/open_dataset) | CC BY 4.0 | ~32K student records, 7 files | Primary — time-series behavioral logs |
-| Synthetic supplement | Generated locally | 32,593 rows | financial_hold_flag, credit_load (missing from OULAD) |
 
 **OULAD download:** Manual — requires visiting https://analyse.kmi.open.ac.uk/open_dataset and accepting the license. Place all CSV files in `data/raw/`.
 
-**Synthetic data:** Generated automatically by `notebooks/01b_data_synthesis.ipynb` (seeded at `random_state=42`).
+**Synthetic data:** none is used by the model. `notebooks/01b_data_synthesis.ipynb` is kept as a record of features that were removed because they were generated from the outcome.
 
 ### File Sizes
 
@@ -60,7 +59,6 @@ pip install -r requirements.txt
 # 2. Run notebooks in order (to regenerate artifacts from scratch):
 jupyter notebook
 #   01a_eda.ipynb
-#   01b_data_synthesis.ipynb
 #   02_feature_engineering.ipynb
 #   03_modeling.ipynb
 #   04_explainability.ipynb
@@ -77,7 +75,6 @@ notebooks/          # Jupyter notebooks (01a_eda → 05_bias_audit)
 src/                # Reusable Python modules (features.py, model.py)
 data/
   raw/              # OULAD CSVs (not tracked in git)
-  synthetic/        # Generated behavioral features
   processed/        # Feature matrix, labels (Phase 2 output)
   output/           # Model predictions (Phase 3 output)
 docs/
@@ -91,17 +88,17 @@ requirements.txt
 
 ## Model Results
 
-Calibrated XGBoost, evaluated on 15% held-out test set (id_student-stratified):
+Predicts which students **still enrolled at week 6** will withdraw later. Held-out test set: 4,050 enrollments, 680 withdrawals, no student shared with training. Advisors are assumed to have capacity to contact about 30% of students.
 
-| Metric | Value |
-|--------|-------|
-| F1 (minority / withdrawn class) | **0.6575** |
-| ROC-AUC | **0.8444** |
-| Precision | 0.782 |
-| Recall | 0.567 |
-| FPR | 0.071 |
+| | Recall | Precision | ROC-AUC | Students flagged |
+|---|---|---|---|---|
+| **Current model** | **0.559** (95% CI 0.523–0.595) | 0.321 | **0.734** | 29% |
+| Earlier model, same students | 0.187 | 0.348 | 0.703 | 9% |
+| Current model, flagging 9% | 0.259 | | 0.734 | 9% |
 
-Top predictive features (mean |SHAP|): `days_since_last_vle`, `submission_count_w6`, `studied_credits`, `avg_score_w6`, `early_submission_days`.
+About a third of flagged students go on to withdraw; many of the rest fail the course. At week 6 the two groups look alike.
+
+**Correction:** this README previously reported recall 0.567 and AUC 0.844. Those scores included students who had already withdrawn by week 6 (55% of all withdrawals), and a synthetic feature generated from the outcome. Both are removed.
 
 See [`docs/model_card.md`](docs/model_card.md) for full details including bias audit results.
 

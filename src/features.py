@@ -3,6 +3,7 @@
 Entry point: build_feature_matrix()
 Training snapshot: day 42 (week 6). All behavioral features computed from date <= 42.
 Training unit: (code_module, code_presentation, id_student) triplets — NOT unique students.
+Cohort: only students still enrolled at the cutoff. Anyone who already withdrew has nothing left to predict.
 """
 
 from pathlib import Path
@@ -25,18 +26,13 @@ _INFO_DTYPES = {
     'disability': 'category', 'final_result': 'category',
 }
 
-_IMD_ORDER = {
-    '0-10%': 1, '10-20%': 2, '20-30%': 3, '30-40%': 4, '40-50%': 5,
-    '50-60%': 6, '60-70%': 7, '70-80%': 8, '80-90%': 9, '90-100%': 10,
-}
-_AGE_ORDER = {'0-35': 1, '35-55': 2, '55<=': 3}
 _EDU_ORDER = {
     'No Formal quals': 0, 'Lower Than A Level': 1, 'A Level or Equivalent': 2,
     'HE Qualification': 3, 'Post Graduate Qualification': 4,
 }
 
 
-def _load_data(data_dir: Path, synth_dir: Path) -> dict:
+def _load_data(data_dir: Path) -> dict:
     data = {}
     data['info'] = pd.read_csv(data_dir / 'studentInfo.csv', dtype=_INFO_DTYPES)
 
@@ -60,12 +56,6 @@ def _load_data(data_dir: Path, synth_dir: Path) -> dict:
         dtype={'code_module': 'category', 'code_presentation': 'category',
                'id_student': 'int32', 'date_registration': 'float32',
                'date_unregistration': 'float32'},
-    )
-    data['synth'] = pd.read_csv(
-        synth_dir / 'synthetic_features.csv',
-        dtype={'code_module': 'category', 'code_presentation': 'category',
-               'id_student': 'int32', 'financial_hold_flag': 'int8',
-               'credit_load': 'int8', 'credit_overload_flag': 'int8'},
     )
     return data
 
@@ -112,14 +102,15 @@ def _vle_features(daily_vle: pd.DataFrame, cutoff_day: int) -> pd.DataFrame:
         .rename(columns={'sum_click': '_recent'})
     )
 
-    feat = total.copy()
-    for df in [pre, w6_roll, w4_roll, last_active, recent_clicks]:
+    # outer: students active only before the course started must keep their pre_course_clicks
+    feat = total.merge(pre, on=KEY_COLS, how='outer')
+    for df in [w6_roll, w4_roll, last_active, recent_clicks]:
         feat = feat.merge(df, on=KEY_COLS, how='left')
 
     feat['pre_course_clicks'] = feat['pre_course_clicks'].fillna(0).astype('int32')
     feat['vle_rolling_w6'] = feat['vle_rolling_w6'].fillna(0).astype('int32')
     feat['vle_rolling_w4'] = feat['vle_rolling_w4'].fillna(0).astype('int32')
-    feat['last_vle_day'] = feat['last_vle_day'].fillna(-1)
+    feat['last_vle_day'] = feat['last_vle_day'].fillna(0)
     feat['days_since_last_vle'] = (cutoff_day - feat['last_vle_day']).clip(lower=0).astype('int16')
     feat['recent_silence_flag'] = (feat['_recent'].isna() | (feat['_recent'] == 0)).astype('int8')
     feat['active_days_w6'] = feat['active_days_w6'].fillna(0).astype('int16')
@@ -235,44 +226,32 @@ def _assessment_features(
     ]]
 
 
-def _demographic_features(
-    info: pd.DataFrame, synth: pd.DataFrame, registration: pd.DataFrame, cutoff_day: int
+def _enrollment_features(
+    info: pd.DataFrame, registration: pd.DataFrame, cutoff_day: int
 ) -> pd.DataFrame:
-    feat = info[KEY_COLS + [
-        'gender', 'region', 'highest_education', 'imd_band',
-        'age_band', 'disability', 'num_of_prev_attempts', 'studied_credits',
-    ]].copy()
+    """Prior study and course identity.
 
-    feat['gender_M'] = (feat['gender'] == 'M').astype('int8')
-    feat['disability_Y'] = (feat['disability'] == 'Y').astype('int8')
+    Gender, age, disability, region and deprivation band are left out on purpose: they add
+    under 0.01 AUC and widen the false-alarm gap between deprivation bands.
+    """
+    feat = info[KEY_COLS + ['num_of_prev_attempts', 'studied_credits']].copy()
+    feat['edu_num'] = info['highest_education'].map(_EDU_ORDER).astype('float32')
+    feat = pd.concat(
+        [feat, pd.get_dummies(info['code_module'], prefix='module', dtype='int8')], axis=1
+    )
+    feat['feb_start'] = info['code_presentation'].astype(str).str.endswith('B').astype('int8')
 
-    feat['imd_band_missing'] = feat['imd_band'].isna().astype('int8')
-    feat['imd_band_num'] = feat['imd_band'].map(_IMD_ORDER).fillna(5.0).astype('float32')
-    feat['age_band_num'] = feat['age_band'].map(_AGE_ORDER).astype('float32')
-    feat['edu_num'] = feat['highest_education'].map(_EDU_ORDER).astype('float32')
-
-    region_dummies = pd.get_dummies(feat['region'], prefix='region', drop_first=True, dtype='int8')
-    feat = pd.concat([feat, region_dummies], axis=1)
-
-    reg = registration[KEY_COLS + ['date_registration']].copy()
-    reg['days_since_registration'] = cutoff_day - reg['date_registration']
-    feat = feat.merge(reg[KEY_COLS + ['days_since_registration']], on=KEY_COLS, how='left')
+    reg = registration[KEY_COLS].copy()
+    reg['days_since_registration'] = cutoff_day - registration['date_registration']
+    feat = feat.merge(reg, on=KEY_COLS, how='left')
     feat['days_since_registration'] = feat['days_since_registration'].fillna(
         feat['days_since_registration'].median()
     ).astype('float32')
-
-    feat = feat.merge(
-        synth[KEY_COLS + ['financial_hold_flag', 'credit_load', 'credit_overload_flag']],
-        on=KEY_COLS, how='left',
-    )
-
-    drop_cols = ['gender', 'region', 'highest_education', 'imd_band', 'age_band', 'disability']
-    return feat.drop(columns=drop_cols)
+    return feat
 
 
 def build_feature_matrix(
     data_dir: str | Path = 'data/raw',
-    synth_dir: str | Path = 'data/synthetic',
     cutoff_day: int = CUTOFF_DAY,
     save_dir: str | Path = 'data/processed',
 ) -> tuple[pd.DataFrame, pd.Series]:
@@ -281,11 +260,11 @@ def build_feature_matrix(
     Saves feature_matrix.csv and labels.csv to save_dir.
     Returns (X, y) indexed by KEY_COLS.
     """
-    data_dir, synth_dir, save_dir = Path(data_dir), Path(synth_dir), Path(save_dir)
+    data_dir, save_dir = Path(data_dir), Path(save_dir)
     save_dir.mkdir(parents=True, exist_ok=True)
 
     print('Loading data...')
-    data = _load_data(data_dir, synth_dir)
+    data = _load_data(data_dir)
     info = data['info']
     n_expected = len(info)
 
@@ -295,12 +274,12 @@ def build_feature_matrix(
     print('Computing assessment features...')
     assess_feat = _assessment_features(data['student_assess'], data['assessments'], cutoff_day)
 
-    print('Computing demographic features...')
-    demo_feat = _demographic_features(info, data['synth'], data['registration'], cutoff_day)
+    print('Computing enrollment features...')
+    enroll_feat = _enrollment_features(info, data['registration'], cutoff_day)
 
     print('Merging...')
     X = info[KEY_COLS].copy()
-    for feat_df in [vle_feat, assess_feat, demo_feat]:
+    for feat_df in [vle_feat, assess_feat, enroll_feat]:
         X = X.merge(feat_df, on=KEY_COLS, how='left')
 
     X = X.set_index(KEY_COLS)
@@ -327,6 +306,11 @@ def build_feature_matrix(
     y.name = 'label'
 
     assert len(X) == n_expected, f'Row count: {len(X)} vs {n_expected}'
+
+    unregistered = X[[]].join(data['registration'].set_index(KEY_COLS)['date_unregistration'])
+    still_enrolled = ~(unregistered['date_unregistration'] <= cutoff_day).to_numpy()
+    print(f'Dropping {(~still_enrolled).sum():,} rows already withdrawn by day {cutoff_day}')
+    X, y = X[still_enrolled], y[still_enrolled]
 
     null_summary = X.isnull().sum()
     if null_summary.sum() > 0:

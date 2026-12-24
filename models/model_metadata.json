@@ -1,20 +1,29 @@
 {
   "test_metrics": {
-    "f1_minority": 0.6575,
-    "roc_auc": 0.8444,
-    "precision": 0.7823,
-    "recall": 0.567,
-    "fpr": 0.0709,
-    "tp": 859,
-    "fp": 239,
-    "tn": 3132,
-    "fn": 656
+    "f1_minority": 0.4077,
+    "roc_auc": 0.7336,
+    "avg_precision": 0.3736,
+    "precision": 0.3209,
+    "recall": 0.5588,
+    "fpr": 0.2386,
+    "flagged_share": 0.2923,
+    "tp": 380,
+    "fp": 804,
+    "tn": 2566,
+    "fn": 300,
+    "recall_ci95": [
+      0.523,
+      0.595
+    ]
   },
+  "threshold": 0.203,
+  "high_threshold": 0.338,
   "best_params": {
-    "xgb__subsample": 1.0,
-    "xgb__n_estimators": 300,
-    "xgb__max_depth": 5,
-    "xgb__learning_rate": 0.05,
-    "xgb__colsample_bytree": 0.8
+    "subsample": 0.8,
+    "n_estimators": 600,
+    "min_child_weight": 30,
+    "max_depth": 4,
+    "learning_rate": 0.02,
+    "colsample_bytree": 0.8
   }
 }

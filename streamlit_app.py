@@ -68,12 +68,18 @@ def fairness_metrics(df, group_col):
     return result
 
 
+def open_student(student_id):
+    # Runs as a callback: Streamlit forbids changing a widget's state after it is drawn
+    st.session_state.detail_student = student_id
+    st.session_state.current_page = "Student Detail"
+
+
 def color_risk_cell(val):
     if not isinstance(val, (int, float)):
         return ''
-    if val >= 80:
+    if val >= HIGH_RISK:
         return 'background-color: #ffb3b3; color: #cc0000; font-weight: bold'
-    if val >= 65:
+    if val >= AT_RISK:
         return 'background-color: #fff0b3; color: #996600; font-weight: bold'
     return 'background-color: #d5f5e3; color: #1a7a3c'
 
@@ -85,6 +91,8 @@ def color_risk_cell(val):
 preds, features = load_data()
 master = preds  # demographics already merged into predictions.csv
 artifact = load_artifact()
+AT_RISK   = round(artifact['threshold'] * 100, 1)
+HIGH_RISK = round(artifact['high_threshold'] * 100, 1)
 
 if 'detail_student' not in st.session_state:
     st.session_state.detail_student = None
@@ -92,7 +100,7 @@ if 'current_page' not in st.session_state:
     st.session_state.current_page = PAGES[0]
 
 st.sidebar.title("📊 Student Retention")
-st.sidebar.caption("OULAD · 32,593 student-module pairs")
+st.sidebar.caption(f"OULAD · {len(preds):,} student-module pairs")
 st.sidebar.markdown("---")
 
 page = st.sidebar.radio("Navigate", PAGES, key='current_page')
@@ -104,19 +112,20 @@ page = st.sidebar.radio("Navigate", PAGES, key='current_page')
 
 if page == "Institution Overview":
     st.title("Institution Overview")
-    st.caption("Week-6 snapshot · Calibrated XGBoost · 32,593 student-module pairs")
+    st.caption("Week-6 snapshot · XGBoost · students still enrolled at day 42 · "
+               "risk score = estimated chance (%) of withdrawing later")
 
     total = len(preds)
-    high_risk_n = int((preds['risk_score'] >= 80).sum())
-    at_risk_n   = int((preds['risk_score'] >= 65).sum())
+    high_risk_n = int((preds['risk_score'] >= HIGH_RISK).sum())
+    at_risk_n   = int((preds['risk_score'] >= AT_RISK).sum())
     avg_risk    = preds['risk_score'].mean()
     wd_rate     = preds['true_label'].mean() * 100
 
     c1, c2, c3, c4, c5 = st.columns(5)
     c1.metric("Total Enrollments", f"{total:,}")
     c2.metric("Avg Risk Score",    f"{avg_risk:.1f}")
-    c3.metric("At-Risk  (≥65)",    f"{at_risk_n:,}",   f"{at_risk_n/total*100:.1f}%")
-    c4.metric("High Risk (≥80)",   f"{high_risk_n:,}", f"{high_risk_n/total*100:.1f}%")
+    c3.metric(f"At-Risk  (≥{AT_RISK:.0f})",    f"{at_risk_n:,}",   f"{at_risk_n/total*100:.1f}%")
+    c4.metric(f"High Risk (≥{HIGH_RISK:.0f})",   f"{high_risk_n:,}", f"{high_risk_n/total*100:.1f}%")
     c5.metric("Actual Withdrawal", f"{wd_rate:.1f}%")
 
     st.markdown("---")
@@ -129,10 +138,10 @@ if page == "Institution Overview":
             color_discrete_sequence=['#4a90d9'],
             labels={'risk_score': 'Risk Score (0–100)'},
         )
-        fig.add_vline(x=65, line_dash='dash', line_color='orange',
-                      annotation_text='At-Risk 65', annotation_position='top right')
-        fig.add_vline(x=80, line_dash='dash', line_color='red',
-                      annotation_text='High Risk 80', annotation_position='top right')
+        fig.add_vline(x=AT_RISK, line_dash='dash', line_color='orange',
+                      annotation_text=f'At-Risk {AT_RISK:.0f}', annotation_position='top left')
+        fig.add_vline(x=HIGH_RISK, line_dash='dash', line_color='red',
+                      annotation_text=f'High Risk {HIGH_RISK:.0f}', annotation_position='top right')
         fig.update_layout(height=340, showlegend=False, margin=dict(t=20, b=10))
         st.plotly_chart(fig, use_container_width=True)
 
@@ -140,7 +149,7 @@ if page == "Institution Overview":
         st.subheader("At-Risk Rate by Module")
         module_stats = (
             preds.groupby('code_module')['risk_score']
-            .apply(lambda x: (x >= 65).mean() * 100)
+            .apply(lambda x: (x >= AT_RISK).mean() * 100)
             .reset_index()
             .rename(columns={'risk_score': 'At-Risk %'})
             .sort_values('At-Risk %', ascending=False)
@@ -193,8 +202,8 @@ elif page == "At-Risk Students":
 
     fc1, fc2, fc3 = st.columns([2, 2, 3])
     with fc1:
-        threshold = st.slider("Risk Threshold", min_value=50, max_value=90,
-                               value=65, step=5)
+        threshold = st.slider("Risk Threshold", min_value=5.0, max_value=60.0,
+                               value=AT_RISK, step=0.1, format="%.1f")
     with fc2:
         modules = ['All'] + sorted(master['code_module'].unique().tolist())
         sel_module = st.selectbox("Module", modules)
@@ -221,7 +230,7 @@ elif page == "At-Risk Students":
     rename_map = {
         'id_student': 'Student ID', 'code_module': 'Module',
         'code_presentation': 'Presentation', 'risk_score': 'Risk Score',
-        'predicted_label': 'Predicted', 'true_label': 'Actual',
+        'predicted_label': 'Flagged', 'true_label': 'Actual',
         'top_shap_feature_1': 'Top Risk Factor',
         'top_shap_feature_2': '2nd Factor',
     }
@@ -237,10 +246,7 @@ elif page == "At-Risk Students":
     id_options = filtered['id_student'].astype(str).tolist()
     if id_options:
         sel_id = st.selectbox("Student ID", id_options)
-        if st.button("Go to Student Detail →", type="primary"):
-            st.session_state.detail_student = int(sel_id)
-            st.session_state.current_page = "Student Detail"
-            st.rerun()
+        st.button("Go to Student Detail →", type="primary", on_click=open_student, args=(int(sel_id),))
     else:
         st.info("No students above threshold with current filters.")
 
@@ -252,7 +258,7 @@ elif page == "At-Risk Students":
 elif page == "Student Detail":
     st.title("Student Detail")
 
-    at_risk_ids = master[master['risk_score'] >= 65]['id_student'].unique()
+    at_risk_ids = master[master['risk_score'] >= AT_RISK]['id_student'].unique()
 
     default_idx = 0
     if st.session_state.detail_student is not None and st.session_state.detail_student in at_risk_ids:
@@ -281,7 +287,7 @@ elif page == "Student Detail":
     left, right = st.columns([1, 2])
 
     with left:
-        bar_color = '#e74c3c' if risk_score >= 80 else '#f39c12' if risk_score >= 65 else '#27ae60'
+        bar_color = '#e74c3c' if risk_score >= HIGH_RISK else '#f39c12' if risk_score >= AT_RISK else '#27ae60'
         fig_gauge = go.Figure(go.Indicator(
             mode="gauge+number",
             value=risk_score,
@@ -292,14 +298,14 @@ elif page == "Student Detail":
                 'axis': {'range': [0, 100], 'tickwidth': 1},
                 'bar': {'color': bar_color, 'thickness': 0.25},
                 'steps': [
-                    {'range': [0, 65],   'color': '#d5f5e3'},
-                    {'range': [65, 80],  'color': '#fef9e7'},
-                    {'range': [80, 100], 'color': '#fadbd8'},
+                    {'range': [0, AT_RISK],   'color': '#d5f5e3'},
+                    {'range': [AT_RISK, HIGH_RISK],  'color': '#fef9e7'},
+                    {'range': [HIGH_RISK, 100], 'color': '#fadbd8'},
                 ],
                 'threshold': {
                     'line': {'color': '#555', 'width': 3},
                     'thickness': 0.75,
-                    'value': 65,
+                    'value': AT_RISK,
                 },
             },
         ))
@@ -312,11 +318,11 @@ elif page == "Student Detail":
             ('Gender',       'gender'),
             ('Age Band',     'age_band'),
             ('IMD Band',     'imd_band'),
-            ('Predicted',    None),
+            ('Flagged',      None),
             ('Actual',       None),
         ]:
-            if label == 'Predicted':
-                val = 'Withdrawn' if row['predicted_label'] == 1 else 'Retained'
+            if label == 'Flagged':
+                val = 'At risk' if row['predicted_label'] == 1 else 'No'
             elif label == 'Actual':
                 val = 'Withdrawn' if row['true_label'] == 1 else 'Retained'
             else:
@@ -414,12 +420,12 @@ elif page == "Student Detail":
 
     with i1:
         st.markdown("**Recommended Actions**")
-        if risk_score >= 80:
+        if risk_score >= HIGH_RISK:
             st.error("High Risk — immediate outreach recommended")
             st.checkbox("Send low-engagement alert email")
             st.checkbox("Schedule advisor appointment")
             st.checkbox("Flag for financial aid review")
-        elif risk_score >= 65:
+        elif risk_score >= AT_RISK:
             st.warning("Moderate Risk — monitor and soft-touch contact")
             st.checkbox("Send engagement check-in email")
             st.checkbox("Enroll in peer support programme")
@@ -439,13 +445,16 @@ elif page == "Student Detail":
 
 elif page == "Model Performance":
     st.title("Model Performance & Fairness Audit")
-    st.caption("Calibrated XGBoost · id_student-stratified 70/15/15 split")
+    st.caption("XGBoost · 70/15/15 split by student · students still enrolled at day 42")
 
     # --- Test metrics ---
     test_metrics = artifact.get('test_metrics', {})
     best_params  = artifact.get('best_params', {})
 
     st.subheader("Test Set Metrics")
+    lo, hi = test_metrics['recall_ci95']
+    st.caption(f"Flagging the riskiest {test_metrics['flagged_share']:.0%} of students catches "
+               f"{test_metrics['recall']:.0%} of later withdrawals (95% interval {lo:.0%}–{hi:.0%})")
     m1, m2, m3, m4, m5 = st.columns(5)
     for col, (label, key) in zip(
         [m1, m2, m3, m4, m5],
@@ -469,7 +478,7 @@ elif page == "Model Performance":
     y_score = preds['risk_score'].values / 100.0
 
     with cm_col:
-        st.subheader("Confusion Matrix (Full Dataset)")
+        st.subheader("Confusion Matrix (Out-of-Fold)")
         cm = confusion_matrix(y_true, y_pred)
         fig_cm = px.imshow(
             cm,
@@ -483,7 +492,7 @@ elif page == "Model Performance":
         st.plotly_chart(fig_cm, use_container_width=True)
 
     with roc_col:
-        st.subheader("ROC Curve (Full Dataset)")
+        st.subheader("ROC Curve (Out-of-Fold)")
         fpr_arr, tpr_arr, _ = roc_curve(y_true, y_score)
         roc_val = auc(fpr_arr, tpr_arr)
         fig_roc = go.Figure()
@@ -507,7 +516,7 @@ elif page == "Model Performance":
     # --- Global feature importance (proxy via top-3 SHAP frequency) ---
     st.markdown("---")
     st.subheader("Global Feature Importance — Appearances in Top-3 SHAP")
-    st.caption("Frequency a feature ranked in each student's top-3 SHAP contributors (all 32,593 rows)")
+    st.caption("Frequency a feature ranked in each student's top-3 SHAP contributors (all rows)")
 
     feat_freq = (
         pd.concat([preds['top_shap_feature_1'], preds['top_shap_feature_2'], preds['top_shap_feature_3']])

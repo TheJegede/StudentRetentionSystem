@@ -1,6 +1,6 @@
 # Model Card — Student Attrition Prediction
 
-> Calibrated XGBoost · Binary classification (Withdrawn vs. Retained) · Week-6 snapshot
+> XGBoost · Binary classification (withdraws after week 6 vs. does not) · Week-6 snapshot
 
 ---
 
@@ -8,19 +8,12 @@
 
 | Attribute | Value |
 |-----------|-------|
-| Architecture | XGBoost classifier wrapped in imblearn Pipeline (SMOTE → XGB) |
-| Calibration | Platt scaling via `CalibratedClassifierCV(method='sigmoid', cv='prefit')` |
-| Output | Probability 0–1, scaled × 100 → risk score |
-| Training snapshot | Day 42 (week 6 of course) |
-| Artifact | `models/retention_model.pkl` |
-
-**Model structure** (unwrap order for SHAP):
-```
-CalibratedClassifierCV
-  └── calibrated_classifiers_[0].estimator
-        └── imblearn Pipeline
-              └── steps[-1][1]  →  XGBClassifier
-```
+| Architecture | `XGBClassifier`, no resampling |
+| Calibration | None needed: predicted and observed risk match on validation (`docs/figures/calibration.png`) |
+| Output | Probability of withdrawing after day 42, × 100 = risk score |
+| At-risk threshold | 20.3 (flags the riskiest 30% on validation) |
+| High-risk threshold | 33.8 (riskiest 10%) |
+| Artifact | `models/retention_model.pkl`, `models/model_metadata.json` |
 
 ---
 
@@ -30,15 +23,14 @@ CalibratedClassifierCV
 |------|--------|
 | Source | OULAD (Open University Learning Analytics Dataset), CC BY 4.0 |
 | Unit | `(code_module, code_presentation, id_student)` triplet |
-| Total rows | 32,593 student-module pairs |
-| Unique students | 28,785 (some appear in 2+ modules with different outcomes) |
-| Split | 70 / 15 / 15 train/val/test, stratified by `id_student` to prevent leakage |
+| Cohort | 27,024 student-module pairs still enrolled at day 42. The 5,569 rows already withdrawn are excluded |
+| Split | 70 / 15 / 15 train/val/test by `id_student`; CV folds grouped the same way |
 | Feature cutoff | `date ≤ 42` strictly applied before any aggregation |
-| Class balance | 31.2% withdrawn (positive), 68.8% retained. SMOTE applied to training fold only |
+| Class balance | 17.0% withdrawn. SMOTE was tested and dropped (CV AUC 0.707 with, 0.718 without) |
 
 ---
 
-## Features (39 total)
+## Features (27 total)
 
 ### VLE / Engagement (8)
 | Feature | Description |
@@ -63,77 +55,75 @@ CalibratedClassifierCV
 | `gpa_trend` | OLS slope of scores across submission order |
 | `early_submission_days` | Mean days before deadline (negative = late) |
 
-### Demographic / Administrative (24)
-Ordinal encodings of `imd_band`, `age_band`, `highest_education`; binary `gender_M`, `disability_Y`, `imd_band_missing`; 12 region dummies; `num_of_prev_attempts`, `studied_credits`, `days_since_registration`; synthetic `financial_hold_flag`, `credit_load`, `credit_overload_flag`.
+### Enrollment (12)
+`edu_num`, `num_of_prev_attempts`, `studied_credits`, `days_since_registration`, 7 module indicators, `feb_start`.
+
+**Left out on purpose:** gender, age, disability, region and deprivation band (they add about 0.005 AUC and widen the false-alarm gap between deprivation bands), and the synthetic features (`financial_hold_flag` was generated from the outcome).
 
 ---
 
 ## Performance Metrics
 
-Evaluated on held-out test set (4,886 rows, 31.3% positive).
+Held-out test set: 4,050 enrollments, 680 withdrawals.
 
 | Metric | Value |
 |--------|-------|
-| F1 (minority / withdrawn class) | **0.6575** |
-| ROC-AUC | **0.8444** |
-| Precision | 0.7823 |
-| Recall | 0.5670 |
-| FPR | 0.0709 |
-| TP / FP / TN / FN | 859 / 239 / 3132 / 656 |
+| Recall | **0.559** (95% CI 0.523–0.595) |
+| Precision | 0.321 |
+| ROC-AUC | **0.734** |
+| Average precision | 0.374 |
+| FPR | 0.239 |
+| Students flagged | 29.2% |
+| TP / FP / TN / FN | 380 / 804 / 2566 / 300 |
 
-**Best hyperparameters** (RandomizedSearchCV, n_iter=20, scoring='f1'):
-`n_estimators=300`, `max_depth=5`, `learning_rate=0.05`, `subsample=1.0`, `colsample_bytree=0.8`
+**Recall depends on outreach capacity** (validation set):
 
-**Comparison to baselines (validation set):**
+| Students flagged | Recall | Precision |
+|---|---|---|
+| 10% | 0.257 | 0.452 |
+| 20% | 0.428 | 0.373 |
+| 30% | 0.555 | 0.322 |
+| 40% | 0.667 | 0.292 |
+| 50% | 0.735 | 0.257 |
 
-| Model | F1 (minority) | ROC-AUC |
-|-------|--------------|---------|
-| Logistic Regression | ~0.58 | ~0.80 |
-| Random Forest | ~0.63 | ~0.83 |
-| XGBoost (calibrated) | **0.6575** | **0.8444** |
+**Model comparison** (average precision, 5-fold CV on training students): XGBoost 0.369, Random Forest 0.366, Logistic Regression 0.338.
 
----
+### Correction to earlier results
 
-## Top Predictive Features (Mean |SHAP|)
+This card previously reported recall 0.567, precision 0.782 and AUC 0.844. Two flaws inflated them:
 
-| Rank | Feature | Mean |SHAP| |
-|------|---------|------------|
-| 1 | `days_since_last_vle` | 0.6683 |
-| 2 | `submission_count_w6` | 0.4230 |
-| 3 | `studied_credits` | 0.2930 |
-| 4 | `avg_score_w6` | 0.2027 |
-| 5 | `early_submission_days` | 0.1777 |
-| 6 | `edu_num` | 0.1722 |
-| 7 | `vle_rolling_w6` | 0.1502 |
-| 8 | `active_days_w6` | 0.1501 |
-
-Behavioral features (`days_since_last_vle`, `submission_count_w6`) dominate over demographics — the model responds primarily to in-course behavior, not student background.
+1. 55% of withdrawals happen on or before day 42, and those students were scored as predictions. They made up 732 of the 859 test-set hits. On students still enrolled, that model had recall 0.187 and AUC 0.703.
+2. `financial_hold_flag` was synthesized from the withdrawal label.
 
 ---
 
 ## Known Limitations
 
-**F1 below initial target (0.76–0.82).** Root cause: Module GGG has no assessments due before day 42 (first TMA at day 61), making `submission_count_w6 = 0` for all GGG students regardless of engagement. This degrades the assessment feature signal for ~4,500 rows. Mitigation: module-specific feature engineering or excluding GGG from assessment-based features.
+**Withdrawing and failing look alike at week 6.** Of all flagged students, 32% withdraw and 42% fail. This limits precision, though both groups may benefit from contact.
 
-**Week-6 snapshot only.** Model cannot score students before day 42. An earlier (week-4) model would require retraining with a day-28 cutoff.
+**Course GGG is not covered.** No GGG student who later withdrew is flagged (0 of 184), because nothing is due there before day 61 and its withdrawal rate is low. BBB recall is 0.27, against 0.80 in CCC. Flagging the top 30% *within each course* would lift GGG to 0.44, but lowers overall recall from 0.57 to 0.51 and widens the deprivation-band FPR gap from 0.10 to 0.18.
 
-**Synthetic features.** `financial_hold_flag` and `credit_load` are synthetically generated — they will not generalize to real institutional data without replacement with actual administrative records.
+**Early withdrawals are out of reach.** Over half of withdrawals happen before week 6. Catching them needs an earlier snapshot.
 
-**OULAD is UK Open University data.** Dropout patterns, assessment structures, and demographic distributions may differ from other institutions.
+**Later withdrawals are harder.** In cross-validation, recall was 0.68 for students leaving in the four weeks after the snapshot and about 0.50 for those leaving after day 98.
 
-**Recall = 0.567.** Model misses ~43% of students who will withdraw. At-risk identification should be used alongside, not instead of, traditional advising signals.
+**Same-years validation.** Train and test share the same course presentations, so performance on a future year is untested.
+
+**OULAD is UK Open University data.** Patterns may differ at other institutions.
 
 ---
 
 ## Bias Audit Summary
 
-Fairness evaluated across three axes. Thresholds: FPR gap ≤ 0.05, disparate impact ≤ 1.25×.
+Out-of-fold predictions, all 27,024 rows. Limits: FPR gap ≤ 0.05, disparate impact ≤ 1.25×. **All three axes exceed both limits.**
 
-See `notebooks/05_bias_audit.ipynb` and the Model Performance page of the dashboard for group-level FPR, TPR, and prediction rate tables.
+| Axis | FPR gap | Recall gap | Disparate impact |
+|---|---|---|---|
+| Gender | 0.132 (men higher) | 0.171 | 1.67 |
+| Age band | 0.100 | 0.085 | 1.49 |
+| Deprivation band | 0.100 (most deprived higher) | 0.081 | 1.47 |
 
-**IMD deprivation band** (primary axis): Most deprived bands (0–10%, 10–20%) show the highest withdrawal rates — the model correctly identifies higher risk in these groups. FPR gap should be verified against the 0.05 threshold in the audit notebook.
-
-**Recommendation:** Before any deployment, run `notebooks/05_bias_audit.ipynb` on the target institution's data and apply `per_group_threshold_adjust()` if any group exceeds the FPR threshold.
+The gender gap mostly reflects course choice: within most courses it is 0.05 or less. Per-band thresholds (`notebooks/05_bias_audit.ipynb`) close the deprivation FPR gap, but cut recall for the most deprived band from 0.60 to 0.50. They are not applied.
 
 ---
 
@@ -152,6 +142,10 @@ See `notebooks/05_bias_audit.ipynb` and the Model Performance page of the dashbo
 jupyter nbconvert --to notebook --execute notebooks/02_feature_engineering.ipynb
 jupyter nbconvert --to notebook --execute notebooks/03_modeling.ipynb
 jupyter nbconvert --to notebook --execute notebooks/04_explainability.ipynb
+jupyter nbconvert --to notebook --execute notebooks/05_bias_audit.ipynb
+
+# Leakage tests:
+python -m pytest tests
 ```
 
 All randomness seeded: `numpy.random.default_rng(42)`, XGBoost `random_state=42`, split `seed=42`.
